@@ -4452,13 +4452,14 @@ function renderStats() {
       var mt_co2=new Array(12).fill(0);
       var mt_ol2=new Array(12).fill(0);
       var grandTotal=0;
+      // Count days per month — deduplicate by id and count each day once
+      var seenLrIds2={};
       STATE.lreqs.forEach(function(lr){
         if(lr.empId!==emp.id||lr.status!=='approved')return;
         if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other')return;
-        var fromY=parseInt(lr.from.slice(0,4));
-        if(fromY!==y2)return;
+        if(seenLrIds2[lr.id])return; seenLrIds2[lr.id]=true;
         rangeD(lr.from,lr.to).forEach(function(ds){
-          if(ds.slice(0,4)!==String(y2))return;
+          if(ds.slice(0,4)!==String(y2))return; // only days in selected year
           var mm=parseInt(ds.slice(5,7))-1;
           var dv2=doy(parseDs(ds));
           if(getEmpEffectiveShift(emp,ds,dv2)!=='off'){
@@ -4855,10 +4856,12 @@ function renderStats() {
         // AL Left — annual leave remaining this year
         var cgAlQuota = getEmpAlQuota(emp8.id);
         var cgAlUsed = 0;
+        var _seenAl={};
         STATE.lreqs.forEach(function(lr){
           if(lr.empId!==emp8.id||lr.status!=='approved'||lr.lt!=='annual')return;
-          if(parseInt(lr.from.slice(0,4))!==cgY)return;
+          if(_seenAl[lr.id])return; _seenAl[lr.id]=true;
           rangeD(lr.from,lr.to).forEach(function(ds){
+            if(ds.slice(0,4)!==String(cgY))return;
             if(getEmpEffectiveShift(emp8,ds,doy(parseDs(ds)))!=='off')cgAlUsed++;
           });
         });
@@ -4880,10 +4883,12 @@ function renderStats() {
             });
           });
         }
+        var _seenCo={};
         STATE.lreqs.forEach(function(lr){
           if(lr.empId!==emp8.id||lr.status!=='approved'||lr.lt!=='coff')return;
-          if(parseInt(lr.from.slice(0,4))!==cgY)return;
+          if(_seenCo[lr.id])return; _seenCo[lr.id]=true;
           rangeD(lr.from,lr.to).forEach(function(ds){
+            if(ds.slice(0,4)!==String(cgY))return;
             if(getEmpEffectiveShift(emp8,ds,doy(parseDs(ds)))!=='off')cgCoffUsed++;
           });
         });
@@ -5640,12 +5645,12 @@ function doPrintAnnualTotals(planYear) {
   allE.forEach(function(emp,ri){
     var empAlQuota=getEmpAlQuota(emp.id);
     var alUsed=0;
-    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(parseInt(lr.from.slice(0,4))!==y)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
+    var _sAl5={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(_sAl5[lr.id])return;_sAl5[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
     var alLeft=empAlQuota-alUsed;
     var coffFromH=0,coffUsed=0;
     var coffManual=(STATE.leaveBalance&&STATE.leaveBalance[emp.id]&&STATE.leaveBalance[emp.id].coffBonus)||0;
     if(STATE.holidays){STATE.holidays.forEach(function(h){rangeD(h.from,h.to).forEach(function(hds){var heff=getEmpEffectiveShift(emp,hds,doy(parseDs(hds)));var hlt=lmapGet(lmap_a,emp.id,hds);if(hlt&&COMP_TYPES_A.indexOf(hlt)>=0)coffFromH++;else if(hlt==="overtime")coffFromH++;else if(heff==="off"&&!hlt)coffFromH++;});});}
-    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(parseInt(lr.from.slice(0,4))!==y)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
+    var _sCo5={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(_sCo5[lr.id])return;_sCo5[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
     var coffTotal=coffFromH+coffManual, coffLeft=coffTotal-coffUsed;
     var status="✅ OK",statusBg="#FFFFFF";
     if(alLeft<0){status="🔴 AL Over ("+alLeft+"d)";statusBg="#FEE2E2";}
@@ -5691,12 +5696,12 @@ function doPrintLeaveStatus() {
   allE.forEach(function(emp,ri){
     var empAlQuota=getEmpAlQuota(emp.id);
     var alUsed=0;
-    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(parseInt(lr.from.slice(0,4))!==y2)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
+    var _sAl6={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(_sAl6[lr.id])return;_sAl6[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y2))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
     var alLeft=empAlQuota-alUsed;
     var coffFromH=0,coffUsed=0;
     var coffManual=(STATE.leaveBalance&&STATE.leaveBalance[emp.id]&&STATE.leaveBalance[emp.id].coffBonus)||0;
     if(STATE.holidays){STATE.holidays.forEach(function(h){rangeD(h.from,h.to).forEach(function(hds){var heff=getEmpEffectiveShift(emp,hds,doy(parseDs(hds)));var hlt=lmapGet(lmap_p,emp.id,hds);if(hlt&&COMP_TYPES_P.indexOf(hlt)>=0)coffFromH++;else if(hlt==="overtime")coffFromH++;else if(heff==="off"&&!hlt)coffFromH++;});});}
-    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(parseInt(lr.from.slice(0,4))!==y2)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
+    var _sCo6={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(_sCo6[lr.id])return;_sCo6[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y2))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
     var coffTotal=coffFromH+coffManual, coffLeft=coffTotal-coffUsed;
     var otM=0;
     if(STATE.covData&&STATE.covData.cov){var pfx=String(y2)+"-"+(m2+1<10?"0":"")+(m2+1);for(var ds2 in STATE.covData.cov){if(ds2.slice(0,7)!==pfx)continue;(STATE.covData.cov[ds2].issues||[]).forEach(function(i){if(i.type==="cover"&&i.emp&&i.emp.id===emp.id&&!i.internal)otM++;});}}
