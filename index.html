@@ -4422,7 +4422,7 @@ function renderStats() {
   (function(){
     var distCard = mkCard("margin-bottom:10px;overflow:hidden;");
     var distHdrRow = mkRow("justify-content:space-between;align-items:center;padding:8px 13px;background:#1E293B;border-bottom:1px solid #334155;");
-    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL / EL / SL by month)"));
+    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL / EL / SL / PL by month)"));
     distHdrRow.appendChild(mkBtn("🖨️ Print","#1E3A8A",function(){doPrintLeaveDistribution();},"border-radius:6px;font-size:10px;padding:4px 10px;"));
     distCard.appendChild(distHdrRow);
 
@@ -4453,12 +4453,13 @@ function renderStats() {
       var mt_ol2=new Array(12).fill(0);
       var mt_el2=new Array(12).fill(0);
       var mt_sl2=new Array(12).fill(0);
+      var mt_pl2=new Array(12).fill(0);
       var grandTotal=0;
       // Count days per month — deduplicate by id and count each day once
       var seenLrIds2={};
       STATE.lreqs.forEach(function(lr){
         if(lr.empId!==emp.id||lr.status!=='approved')return;
-        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick')return;
+        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick'&&lr.lt!=='paternal')return;
         if(seenLrIds2[lr.id])return; seenLrIds2[lr.id]=true;
         rangeD(lr.from,lr.to).forEach(function(ds){
           if(ds.slice(0,4)!==String(y2))return; // only days in selected year
@@ -4470,6 +4471,7 @@ function renderStats() {
             else if(lr.lt==='other'){mt_ol2[mm]++;grandTotal++;}
             else if(lr.lt==='emergency'){mt_el2[mm]++;grandTotal++;}
             else if(lr.lt==='sick'){mt_sl2[mm]++;grandTotal++;}
+            else if(lr.lt==='paternal'){mt_pl2[mm]++;grandTotal++;}
           }
         });
       });
@@ -4484,8 +4486,8 @@ function renderStats() {
       tr3.appendChild(grpTd);
 
       for(var mi3d=0;mi3d<12;mi3d++){
-        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vEl2=mt_el2[mi3d],vSl2=mt_sl2[mi3d];
-        var vTot2=vAl2+vCo2+vOl2+vEl2+vSl2;
+        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vEl2=mt_el2[mi3d],vSl2=mt_sl2[mi3d],vPl2=mt_pl2[mi3d];
+        var vTot2=vAl2+vCo2+vOl2+vEl2+vSl2+vPl2;
         var isCurrentMonth=(mi3d===m2);
         var td3=mkEl("td","padding:4px 3px;text-align:center;border-bottom:1px solid #E2E8F0;font-size:9px;"+(isCurrentMonth?"background:#EFF6FF;":""),"");
         if(vTot2>0){
@@ -4495,6 +4497,7 @@ function renderStats() {
           if(vOl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FFF1F2;color:#881337;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vOl2+"d OL"));
           if(vEl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FEF9C3;color:#854D0E;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vEl2+"d EL"));
           if(vSl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#F3E8FF;color:#6B21A8;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vSl2+"d SL"));
+          if(vPl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#DCFCE7;color:#166534;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vPl2+"d PL"));
           td3.appendChild(cellDiv);
         } else {
           td3.textContent="—";
@@ -5749,8 +5752,8 @@ function doPrintLeaveDistribution() {
   html+="<div class='np' style='margin-bottom:8px;display:flex;gap:8px;'>"
     +"<button onclick='window.print()' style='background:#1E3A8A;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>🖨️ Print</button>"
     +"<button onclick='window.close()' style='background:#EF4444;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>✕</button></div>";
-  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF, OL, EL & SL)</h2>";
-  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off, Other Leave, Emergency Leave and Sick Leave per month</p>";
+  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF, OL, EL, SL & PL)</h2>";
+  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off, Other Leave, Emergency Leave, Sick Leave and Paternity Leave per month</p>";
 
   html+="<table><colgroup>"
     +"<col style='width:110px'/>"   // Employee
@@ -5784,10 +5787,11 @@ function doPrintLeaveDistribution() {
     var mt_ol=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_el=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_sl=[0,0,0,0,0,0,0,0,0,0,0,0];
+    var mt_pl=[0,0,0,0,0,0,0,0,0,0,0,0];
     var _seenPr={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
-      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick')return;
+      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick'&&lr.lt!=='paternal')return;
       if(_seenPr[lr.id])return; _seenPr[lr.id]=true;
       rangeD(lr.from,lr.to).forEach(function(ds){
         if(ds.slice(0,4)!==String(y2))return;
@@ -5800,6 +5804,7 @@ function doPrintLeaveDistribution() {
           else if(lr.lt==='other'){mt_ol[mm]++;gt++;}
           else if(lr.lt==='emergency'){mt_el[mm]++;gt++;}
           else if(lr.lt==='sick'){mt_sl[mm]++;gt++;}
+          else if(lr.lt==='paternal'){mt_pl[mm]++;gt++;}
         }
       });
     });
@@ -5811,8 +5816,8 @@ function doPrintLeaveDistribution() {
     html+="<td style='"+td+"background:"+rc.cl+"22;color:"+rc.cl+";font-weight:bold;font-size:6pt;'>"+getRTitle(rc.sh)+"</td>";
     // All 12 months in order — show AL/C-OFF/OL in each cell
     for(var mi2=0;mi2<12;mi2++){
-      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vEl=mt_el[mi2],vSl=mt_sl[mi2];
-      var vTot=vAl+vCo+vOl+vEl+vSl;
+      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vEl=mt_el[mi2],vSl=mt_sl[mi2],vPl=mt_pl[mi2];
+      var vTot=vAl+vCo+vOl+vEl+vSl+vPl;
       var isCur2=(mi2===m2);
       var cellTxt="";
       if(vAl>0)cellTxt+="<span style='color:#92400E;font-weight:bold;'>"+vAl+"AL</span>";
@@ -5820,6 +5825,7 @@ function doPrintLeaveDistribution() {
       if(vOl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#881337;font-weight:bold;'>"+vOl+"OL</span>";
       if(vEl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#854D0E;font-weight:bold;'>"+vEl+"EL</span>";
       if(vSl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#6B21A8;font-weight:bold;'>"+vSl+"SL</span>";
+      if(vPl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#166534;font-weight:bold;'>"+vPl+"PL</span>";
       if(!cellTxt)cellTxt="<span style='color:#CBD5E1;'>—</span>";
       html+="<td style='"+td+(isCur2?";border:1.5px solid #2563EB;":"")+";'>" +cellTxt+"</td>";
     }
