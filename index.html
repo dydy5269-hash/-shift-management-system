@@ -4241,15 +4241,15 @@ function renderStats() {
   allEb.forEach(function(emp, ri) {
     var empAlQuota = getEmpAlQuota(emp.id);
     var alUsed = 0;
+    var _seenAl4={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual')return;
-      var fromY=parseInt(lr.from.slice(0,4));
-      if(fromY!==y2) return;
-      // Count only days that are actual working shifts (exclude natural OFF days)
+      if(_seenAl4[lr.id])return; _seenAl4[lr.id]=true;
+      // Count only days in this year that are actual working shifts
       rangeD(lr.from,lr.to).forEach(function(ds){
+        if(ds.slice(0,4)!==String(y2))return;
         var dv=doy(parseDs(ds));
-        var base=shiftFor(emp.gi,dv);
-        if(base!=='off') alUsed++;
+        if(getEmpEffectiveShift(emp,ds,dv)!=='off') alUsed++;
       });
     });
     var alLeft = empAlQuota - alUsed;
@@ -4422,7 +4422,7 @@ function renderStats() {
   (function(){
     var distCard = mkCard("margin-bottom:10px;overflow:hidden;");
     var distHdrRow = mkRow("justify-content:space-between;align-items:center;padding:8px 13px;background:#1E293B;border-bottom:1px solid #334155;");
-    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL by month)"));
+    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL / EL / SL by month)"));
     distHdrRow.appendChild(mkBtn("🖨️ Print","#1E3A8A",function(){doPrintLeaveDistribution();},"border-radius:6px;font-size:10px;padding:4px 10px;"));
     distCard.appendChild(distHdrRow);
 
@@ -4451,12 +4451,14 @@ function renderStats() {
       var mt_al2=new Array(12).fill(0);
       var mt_co2=new Array(12).fill(0);
       var mt_ol2=new Array(12).fill(0);
+      var mt_el2=new Array(12).fill(0);
+      var mt_sl2=new Array(12).fill(0);
       var grandTotal=0;
       // Count days per month — deduplicate by id and count each day once
       var seenLrIds2={};
       STATE.lreqs.forEach(function(lr){
         if(lr.empId!==emp.id||lr.status!=='approved')return;
-        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other')return;
+        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick')return;
         if(seenLrIds2[lr.id])return; seenLrIds2[lr.id]=true;
         rangeD(lr.from,lr.to).forEach(function(ds){
           if(ds.slice(0,4)!==String(y2))return; // only days in selected year
@@ -4466,6 +4468,8 @@ function renderStats() {
             if(lr.lt==='annual'){mt_al2[mm]++;grandTotal++;}
             else if(lr.lt==='coff'){mt_co2[mm]++;grandTotal++;}
             else if(lr.lt==='other'){mt_ol2[mm]++;grandTotal++;}
+            else if(lr.lt==='emergency'){mt_el2[mm]++;grandTotal++;}
+            else if(lr.lt==='sick'){mt_sl2[mm]++;grandTotal++;}
           }
         });
       });
@@ -4480,7 +4484,8 @@ function renderStats() {
       tr3.appendChild(grpTd);
 
       for(var mi3d=0;mi3d<12;mi3d++){
-        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vTot2=vAl2+vCo2+vOl2;
+        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vEl2=mt_el2[mi3d],vSl2=mt_sl2[mi3d];
+        var vTot2=vAl2+vCo2+vOl2+vEl2+vSl2;
         var isCurrentMonth=(mi3d===m2);
         var td3=mkEl("td","padding:4px 3px;text-align:center;border-bottom:1px solid #E2E8F0;font-size:9px;"+(isCurrentMonth?"background:#EFF6FF;":""),"");
         if(vTot2>0){
@@ -4488,6 +4493,8 @@ function renderStats() {
           if(vAl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FEF3C7;color:#92400E;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vAl2+"d AL"));
           if(vCo2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#E0F2FE;color:#0E7490;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vCo2+"d CO"));
           if(vOl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FFF1F2;color:#881337;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vOl2+"d OL"));
+          if(vEl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FEF9C3;color:#854D0E;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vEl2+"d EL"));
+          if(vSl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#F3E8FF;color:#6B21A8;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vSl2+"d SL"));
           td3.appendChild(cellDiv);
         } else {
           td3.textContent="—";
@@ -5578,14 +5585,17 @@ function doPrintAnnualTotals(planYear) {
   allE.forEach(function(emp, ri) {
     var counts = {}; LEAVE_TYPES.forEach(function(lt){ counts[lt]=0; });
     var grandTotal = 0;
+    var _seenS1={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
-      if(parseInt(lr.from.slice(0,4))!==y)return;
+      if(_seenS1[lr.id])return; _seenS1[lr.id]=true;
       var lt = lr.lt;
       if(!counts.hasOwnProperty(lt))return;
       rangeD(lr.from,lr.to).forEach(function(ds){
-        var dv=doy(parseDs(ds)); var base=shiftFor(emp.gi,dv);
-        if(base!=='off'){counts[lt]++;grandTotal++;}
+        if(ds.slice(0,4)!==String(y))return;
+        var dv=doy(parseDs(ds));
+        // Use getEmpEffectiveShift to respect transfers (same as Stats view)
+        if(getEmpEffectiveShift(emp,ds,dv)!=='off'){counts[lt]++;grandTotal++;}
       });
     });
     var rc = getR(getEmpRoleAtMonth(emp,y,STATE.month));
@@ -5613,10 +5623,11 @@ function doPrintAnnualTotals(planYear) {
 
   allE.forEach(function(emp, ri) {
     var mt=new Array(12).fill(0), gt=0;
+    var _seenS2={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
       if(lr.lt!=='annual'&&lr.lt!=='coff')return;
-      if(parseInt(lr.from.slice(0,4))!==y)return;
+      if(_seenS2[lr.id])return; _seenS2[lr.id]=true;
       rangeD(lr.from,lr.to).forEach(function(ds){
         if(ds.slice(0,4)!==String(y))return;
         var mm=parseInt(ds.slice(5,7))-1;
@@ -5738,8 +5749,8 @@ function doPrintLeaveDistribution() {
   html+="<div class='np' style='margin-bottom:8px;display:flex;gap:8px;'>"
     +"<button onclick='window.print()' style='background:#1E3A8A;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>🖨️ Print</button>"
     +"<button onclick='window.close()' style='background:#EF4444;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>✕</button></div>";
-  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF & OL)</h2>";
-  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off and Other Leave per month</p>";
+  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF, OL, EL & SL)</h2>";
+  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off, Other Leave, Emergency Leave and Sick Leave per month</p>";
 
   html+="<table><colgroup>"
     +"<col style='width:110px'/>"   // Employee
@@ -5771,10 +5782,13 @@ function doPrintLeaveDistribution() {
     var mt_al=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_co=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_ol=[0,0,0,0,0,0,0,0,0,0,0,0];
+    var mt_el=[0,0,0,0,0,0,0,0,0,0,0,0];
+    var mt_sl=[0,0,0,0,0,0,0,0,0,0,0,0];
+    var _seenPr={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
-      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other')return;
-      if(parseInt(lr.from.slice(0,4))!==y2)return;
+      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick')return;
+      if(_seenPr[lr.id])return; _seenPr[lr.id]=true;
       rangeD(lr.from,lr.to).forEach(function(ds){
         if(ds.slice(0,4)!==String(y2))return;
         var mm=parseInt(ds.slice(5,7))-1;
@@ -5784,6 +5798,8 @@ function doPrintLeaveDistribution() {
           if(lr.lt==='annual'){mt_al[mm]++;gt++;}
           else if(lr.lt==='coff'){mt_co[mm]++;gt++;}
           else if(lr.lt==='other'){mt_ol[mm]++;gt++;}
+          else if(lr.lt==='emergency'){mt_el[mm]++;gt++;}
+          else if(lr.lt==='sick'){mt_sl[mm]++;gt++;}
         }
       });
     });
@@ -5795,12 +5811,15 @@ function doPrintLeaveDistribution() {
     html+="<td style='"+td+"background:"+rc.cl+"22;color:"+rc.cl+";font-weight:bold;font-size:6pt;'>"+getRTitle(rc.sh)+"</td>";
     // All 12 months in order — show AL/C-OFF/OL in each cell
     for(var mi2=0;mi2<12;mi2++){
-      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vTot=vAl+vCo+vOl;
+      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vEl=mt_el[mi2],vSl=mt_sl[mi2];
+      var vTot=vAl+vCo+vOl+vEl+vSl;
       var isCur2=(mi2===m2);
       var cellTxt="";
-      if(vAl>0)cellTxt+="<span style='color:#92400E;font-weight:bold;'>"+vAl+"</span>";
-      if(vCo>0)cellTxt+=(cellTxt?"<span style='color:#64748B;font-size:5.5pt;'>/</span>":"")+"<span style='color:#0E7490;font-weight:bold;'>"+vCo+"</span>";
-      if(vOl>0)cellTxt+=(cellTxt?"<span style='color:#64748B;font-size:5.5pt;'>/</span>":"")+"<span style='color:#881337;font-weight:bold;'>"+vOl+"</span>";
+      if(vAl>0)cellTxt+="<span style='color:#92400E;font-weight:bold;'>"+vAl+"AL</span>";
+      if(vCo>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#0E7490;font-weight:bold;'>"+vCo+"CO</span>";
+      if(vOl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#881337;font-weight:bold;'>"+vOl+"OL</span>";
+      if(vEl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#854D0E;font-weight:bold;'>"+vEl+"EL</span>";
+      if(vSl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#6B21A8;font-weight:bold;'>"+vSl+"SL</span>";
       if(!cellTxt)cellTxt="<span style='color:#CBD5E1;'>—</span>";
       html+="<td style='"+td+(isCur2?";border:1.5px solid #2563EB;":"")+";'>" +cellTxt+"</td>";
     }
@@ -5808,7 +5827,7 @@ function doPrintLeaveDistribution() {
     html+="</tr>";
   });
   html+="</tbody></table>";
-  html+="<p style='margin-top:6px;font-size:6pt;color:#94A3B8;'>Generated: "+new Date().toLocaleDateString()+" | <span style='color:#92400E;font-weight:bold;'>AL</span> / <span style='color:#0E7490;font-weight:bold;'>C-OFF</span> / <span style='color:#881337;font-weight:bold;'>OL</span> | Current month highlighted in blue</p>";
+  html+="<p style='margin-top:6px;font-size:6pt;color:#94A3B8;'>Generated: "+new Date().toLocaleDateString()+" | <span style='color:#92400E;font-weight:bold;'>AL</span>=Annual / <span style='color:#0E7490;font-weight:bold;'>CO</span>=C-OFF / <span style='color:#881337;font-weight:bold;'>OL</span>=Other / <span style='color:#854D0E;font-weight:bold;'>EL</span>=Emergency / <span style='color:#6B21A8;font-weight:bold;'>SL</span>=Sick | Current month highlighted in blue</p>";
   html+="</body></html>";
   var w=window.open("","_blank","width=1200,height=750");
   if(w){w.document.write(html);w.document.close();}
