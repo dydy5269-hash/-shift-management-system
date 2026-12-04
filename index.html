@@ -305,10 +305,7 @@ function hpw(s) {
 }
 function sLS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch(e) {} }
 function lLS(k, fb) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch(e) { return fb; } }
-// Fixed epoch (2019-12-14) so rotation is continuous across year boundaries.
-// Calibrated to match the Dec-2026 schedule exactly while fixing Jan-2027 continuation.
-var DOY_EPOCH = new Date(2019, 11, 14).getTime();
-function doy(date) { return Math.floor((date.getTime() - DOY_EPOCH) / 86400000); }
+function doy(date) { return Math.floor((date - new Date(date.getFullYear(), 0, 0)) / 86400000) - 1; }
 function shiftFor(gi, d) {
   if (gi < 0) return "morning"; // General group (G) — always morning when working
   return ROT[gi % 5][((d % 10) + 10) % 10];
@@ -452,24 +449,22 @@ function getRolesEmpCountsToward(emp, ds) {
 function getEmpEffectiveShift(emp, ds, dv) {
   var ovr = STATE.shiftOverride && STATE.shiftOverride[emp.id] && STATE.shiftOverride[emp.id][ds];
   if (ovr) {
-    if (ovr === "general") return getGeneralShift(ds);
+    if (ovr === "general") return getGeneralShift(ds); // G override → weekday schedule
     return ovr;
   }
+  // General group (G) or gi=-1: use weekday-based schedule
+  if (emp.group === "G" || emp.gi < 0) return getGeneralShift(ds);
   var tr = STATE.transferLog && STATE.transferLog[emp.id];
   if (tr && tr.startDate) {
-    var inWindow = ds >= tr.startDate && (!tr.endDate || ds <= tr.endDate);
-    if (inWindow) {
-      // Inside transfer window: use new group's shift
+    if (ds < tr.startDate) {
+      return shiftFor(tr.oldGi, dv);
+    } else if (tr.endDate && ds > tr.endDate) {
+      return shiftFor(tr.oldGi, dv);
+    } else {
+      // In transfer window — use new group (handle General gi=-1)
       return (tr.newGi < 0) ? getGeneralShift(ds) : shiftFor(tr.newGi, dv);
     }
-    // Outside transfer window: use OLD group (before the transfer)
-    // tr.oldGi is the original group index before any transfer
-    if (tr.oldGi >= 0) return shiftFor(tr.oldGi, dv);
-    // oldGi = -1 means was already General before transfer
-    return getGeneralShift(ds);
   }
-  // No transfer: use employee's current group/gi
-  if (emp.group === "G" || emp.gi < 0) return getGeneralShift(ds);
   return shiftFor(emp.gi, dv);
 }
 
@@ -505,7 +500,7 @@ var STATE = {
   admins: null, emps: null, lreqs: null, rules: null, roleTitles: null,
   notifTimer: null, addGrp: null, editEmpId: null,
   leaveForm: {empId:"",from:"",to:"",lt:"annual",reason:""},
-  filterEmp: "", filterSt: "all", filterMonth: "", filterYear: "", showLeaveForm: false,
+  filterEmp: "", filterSt: "all", showLeaveForm: false,
   staffGroupMonth: null,
   staffViewYear: null, staffViewMonth: null,
   theme: "dark",
@@ -2801,24 +2796,10 @@ function renderLeaves() {
   }
   wrap.appendChild(fCard);
 
-  var filterRow = mkRow("margin-bottom:10px;gap:7px;flex-wrap:wrap;");
-  var fOpts2 = [["","All employees"]]; for (var k4 in emps) fOpts2.push([k4,emps[k4].name]);
+  var filterRow = mkRow("margin-bottom:10px;gap:7px;");
+  var fOpts2 = [["","All"]]; for (var k4 in emps) fOpts2.push([k4,emps[k4].name]);
   var fSel = mkSel(STATE.filterEmp, fOpts2); fSel.onchange = function(e){STATE.filterEmp=e.target.value;render();};
   filterRow.appendChild(fSel);
-  // Year filter
-  var yOpts2 = [["","All years"]];
-  var yrSet = {}; for(var ri_y=0;ri_y<lreqs.length;ri_y++){var fy=lreqs[ri_y].from?lreqs[ri_y].from.slice(0,4):"";if(fy)yrSet[fy]=1;}
-  var yrList = Object.keys(yrSet).sort();
-  for(var yi2=0;yi2<yrList.length;yi2++) yOpts2.push([yrList[yi2], yrList[yi2]]);
-  var ySel = mkSel(STATE.filterYear, yOpts2);
-  ySel.onchange = function(e){STATE.filterYear=e.target.value;render();};
-  filterRow.appendChild(ySel);
-  // Month filter
-  var mOpts2 = [["","All months"]];
-  for (var mi2 = 0; mi2 < 12; mi2++) mOpts2.push([String(mi2+1<10?"0"+(mi2+1):mi2+1), MAR[mi2]]);
-  var mSel = mkSel(STATE.filterMonth, mOpts2);
-  mSel.onchange = function(e){STATE.filterMonth=e.target.value;render();};
-  filterRow.appendChild(mSel);
   var stBtns = mkRow("gap:3px;");
   var stOpts = [["all","All"],["pending","⏳"],["approved","✅"],["rejected","❌"]];
   for (var sti2 = 0; sti2 < stOpts.length; sti2++) {
@@ -2838,42 +2819,9 @@ function renderLeaves() {
     var req = lreqs[ri2];
     if (STATE.filterEmp && req.empId !== STATE.filterEmp) continue;
     if (STATE.filterSt !== "all" && req.status !== STATE.filterSt) continue;
-    // Year filter: leave must overlap the selected year
-    if (STATE.filterYear) {
-      var selY = parseInt(STATE.filterYear);
-      var fyFrom = req.from ? parseInt(req.from.slice(0,4)) : 0;
-      var fyTo   = req.to   ? parseInt(req.to.slice(0,4))   : fyFrom;
-      if (selY < fyFrom || selY > fyTo) continue;
-    }
-    // Month filter: leave must overlap the selected month (within selected year if any)
-    if (STATE.filterMonth) {
-      var fmFromY = req.from ? parseInt(req.from.slice(0,4)) : 0;
-      var fmToY   = req.to   ? parseInt(req.to.slice(0,4))   : fmFromY;
-      var fmFromM = req.from ? parseInt(req.from.slice(5,7)) : 0;
-      var fmToM   = req.to   ? parseInt(req.to.slice(5,7))   : fmFromM;
-      var selM = parseInt(STATE.filterMonth);
-      var startN = fmFromY*12 + fmFromM;
-      var endN   = fmToY*12   + fmToM;
-      // If year filter active, only check that month in that year
-      var matched2 = false;
-      if (STATE.filterYear) {
-        var selY2 = parseInt(STATE.filterYear);
-        var chkN = selY2*12 + selM;
-        matched2 = (chkN >= startN && chkN <= endN);
-      } else {
-        for(var yn2 = startN; yn2 <= endN; yn2++){
-          if((yn2%12 || 12) === selM){ matched2 = true; break; }
-        }
-      }
-      if(!matched2) continue;
-    }
     filtered.push(req);
   }
-  if (STATE.filterEmp) {
-    filtered.sort(function(a,b){return a.from < b.from ? -1 : a.from > b.from ? 1 : 0;});
-  } else {
-    filtered.sort(function(a,b){return new Date(b.requestedAt)-new Date(a.requestedAt);});
-  }
+  filtered.sort(function(a,b){return new Date(b.requestedAt)-new Date(a.requestedAt);});
   if (!filtered.length) { wrap.appendChild(mkEl("div","text-align:center;padding:28px;color:#64748B;","No requests")); return wrap; }
 
   var stC = {pending:"#F59E0B",approved:"#10B981",rejected:"#EF4444"};
@@ -3151,12 +3099,8 @@ function renderStaff() {
             if (apprCnt2 > 0) eRow2.appendChild(mkChip("✅"+apprCnt2,"#064E3B33","#34D399"));
             var tlog2 = STATE.transferLog && STATE.transferLog[emp6.id];
             if (tlog2 && tlog2.daysOwed > 0) eRow2.appendChild(mkChip("🔄 "+tlog2.daysOwed+" OFF","#78350F33","#FCD34D"));
-            // Edit / Cancel transfer buttons — shown if employee has an active transfer
+            // Cancel transfer button — shown if employee has an active transfer
             if (tlog2 && tlog2.startDate) {
-              var editTrBtn = mkBtn("✏️ Edit Dates","#0F172A",function(){
-                requireAdmin(function(){ openEditTransferDates(emp6.id, emp6, tlog2); });
-              },"border:1px solid #0EA5E966;color:#38BDF8;border-radius:5px;padding:3px 7px;font-size:9px;");
-              eRow2.appendChild(editTrBtn);
               var cancelTrBtn = mkBtn("✕ Cancel Transfer","#7F1D1D22",function(){
                 requireAdmin(function(){
                   if(!confirm("Cancel transfer for "+emp6.name+"? They will return to Group "+
@@ -3176,28 +3120,6 @@ function renderStaff() {
                 });
               },"border:1px solid #EF444466;color:#F87171;border-radius:5px;padding:3px 7px;font-size:9px;");
               eRow2.appendChild(cancelTrBtn);
-            }
-            // Show transfer history rows (previous transfers, archived)
-            var tHist2 = STATE.transferHistory && STATE.transferHistory[emp6.id];
-            if (tHist2 && tHist2.length > 0) {
-              for (var thi=0; thi<tHist2.length; thi++) {
-                var th2 = tHist2[thi];
-                var histRow = mkRow("padding:3px 11px;background:#0F172A;border-bottom:1px solid #1E293B;gap:5px;flex-wrap:wrap;");
-                histRow.appendChild(mkEl("span","font-size:9px;color:#475569;","↳ نقل سابق:"));
-                histRow.appendChild(mkBadge("Grp "+(th2.fromGroup||"?")+" → "+(th2.toGroup||"?"),"#1E293B","#64748B"));
-                histRow.appendChild(mkEl("span","font-size:9px;color:#475569;",fmtD(th2.startDate)+(th2.endDate?" → "+fmtD(th2.endDate):" (دائم)")));
-                (function(th_entry, thi_idx){
-                  histRow.appendChild(mkBtn("🗑️","#7F1D1D22",function(){
-                    requireAdmin(function(){
-                      STATE.transferHistory[emp6.id].splice(thi_idx,1);
-                      if(STATE.transferHistory[emp6.id].length===0) delete STATE.transferHistory[emp6.id];
-                      sLS("sc6_transferhistory",STATE.transferHistory);
-                      render();
-                    });
-                  },"border:1px solid #EF444433;color:#F8717188;border-radius:4px;padding:1px 5px;font-size:9px;"));
-                })(th2, thi);
-                empList2.appendChild(histRow);
-              }
             }
             var todayDs2 = mkDs(STATE.year, STATE.month, new Date().getDate());
             if (isMarkedExtra(emp6, todayDs2)) eRow2.appendChild(mkChip("➕ Extra now","#1D4ED833","#93C5FD"));
@@ -3695,55 +3617,6 @@ function openExtraMarkModal(eid) {
   o.onclick = function(e){if(e.target===o)o.remove();};
 }
 
-function openEditTransferDates(eid, emp, tlog) {
-  var old = document.getElementById("etr-ov"); if (old) old.remove();
-  var o = document.createElement("div");
-  o.id = "etr-ov";
-  o.style.cssText = "position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.75);z-index:9999;display:flex;align-items:center;justify-content:center;direction:rtl;";
-  var box = mkEl("div","background:#1E293B;border-radius:14px;padding:20px;width:90%;max-width:400px;border:1px solid #334155;");
-
-  ap(box, mkEl("div","font-size:11px;color:#64748B;margin-bottom:3px;","تعديل تواريخ النقل:"));
-  ap(box, mkEl("div","font-size:15px;font-weight:800;color:#F8FAFC;margin-bottom:2px;",emp.name));
-  var fg = tlog.fromGroup || (tlog.oldGi>=0?GR[tlog.oldGi]:"?");
-  var tg = tlog.toGroup   || (tlog.newGi>=0?GR[tlog.newGi]:"G");
-  ap(box, mkEl("div","font-size:12px;color:#A78BFA;margin-bottom:14px;font-weight:600;","Group "+fg+" → Group "+tg));
-
-  var startBox = mkEl("div","margin-bottom:10px;");
-  var startInp = mkInp("","","date"); startInp.value = tlog.startDate || "";
-  startBox.appendChild(mkLbl("تاريخ بداية النقل:", startInp));
-  box.appendChild(startBox);
-
-  var endBox = mkEl("div","margin-bottom:12px;");
-  var endLbl = mkEl("div","font-size:10px;color:#94A3B8;margin-bottom:4px;","تاريخ نهاية النقل (اتركه فارغاً للنقل الدائم):");
-  var endInp = mkInp("","","date"); endInp.value = tlog.endDate || "";
-  ap(endBox, endLbl, endInp);
-  box.appendChild(endBox);
-
-  ap(box, mkEl("div","font-size:10px;color:#64748B;margin-bottom:14px;padding:6px 9px;background:#0F172A;border-radius:6px;",
-    "ملاحظة: تعديل التواريخ لن يغير أيام الـ C-OFF المُعطاة مسبقاً."));
-
-  var btnRow = mkRow("gap:8px;");
-  ap(btnRow,
-    mkBtn("✅ حفظ","#0369A1",function(){
-      var sd = startInp.value.trim(), ed = endInp.value.trim();
-      if(!sd){showNotif("⚠️ يجب اختيار تاريخ البداية",true);return;}
-      if(ed && ed<=sd){showNotif("⚠️ تاريخ النهاية يجب أن يكون بعد البداية",true);return;}
-      requireAdmin(function(){
-        STATE.transferLog[eid].startDate = sd;
-        STATE.transferLog[eid].endDate = ed || null;
-        sLS("sc6_transferlog",STATE.transferLog);
-        STATE.covData=computeCov(STATE.emps,STATE.lreqs,STATE.year,STATE.month);
-        showNotif("✅ تم تحديث تواريخ النقل لـ "+emp.name);
-        o.remove(); render();
-      });
-    },"border-radius:8px;font-size:12px;"),
-    mkBtn("إلغاء","#374151",function(){o.remove();},"border-radius:8px;font-size:12px;color:#94A3B8;border:1px solid #334155;")
-  );
-  box.appendChild(btnRow);
-  o.appendChild(box); document.body.appendChild(o);
-  o.onclick = function(e){if(e.target===o)o.remove();};
-}
-
 function openTransferDatePicker(eid, emp, fromGrp, toGrp, newGi, maxOrd) {
   var old = document.getElementById("tr-ov"); if (old && old.parentNode) old.parentNode.removeChild(old);
   var container = document.body || document.documentElement;
@@ -3927,14 +3800,10 @@ function openTransferDatePicker(eid, emp, fromGrp, toGrp, newGi, maxOrd) {
       if (hasEndDate && endDate <= calc.sd) { showNotif("⚠️ End date must be after the start date", true); return; }
       requireAdmin(function(){
         if(!STATE.transferLog) STATE.transferLog={};
-        // If employee already has an active transfer, archive it to history first
-        if(STATE.transferLog[eid] && STATE.transferLog[eid].startDate) {
-          if(!STATE.transferHistory) STATE.transferHistory={};
-          if(!STATE.transferHistory[eid]) STATE.transferHistory[eid]=[];
-          STATE.transferHistory[eid].push(STATE.transferLog[eid]);
-          sLS("sc6_transferhistory", STATE.transferHistory);
-        }
-        // Store new transfer (overwrites active slot — history preserves the old one)
+        // Store oldGi so schedule before transfer date uses old rotation,
+        // and optionally an endDate so the employee automatically reverts
+        // to their original group's rotation once that date passes — no
+        // manual follow-up action needed.
         STATE.transferLog[eid]={
           name:emp.name, fromGroup:fromGrp, toGroup:toGrp,
           startDate:calc.sd,
@@ -3946,7 +3815,32 @@ function openTransferDatePicker(eid, emp, fromGrp, toGrp, newGi, maxOrd) {
         };
         sLS("sc6_transferlog",STATE.transferLog);
 
-        // No automatic leave grants on transfer — leaves are managed separately
+        // Auto-create C-OFF compensation leaves if days owed > 0
+        if (calc.owed > 0) {
+          // Find calc.owed OFF days in the new group's schedule after transfer date
+          // and mark them as C-OFF leaves
+          var lmap2b = buildLmap(STATE.lreqs);
+          var offCount = 0;
+          var y2b = STATE.year, m2b = STATE.month, dim2b = daysInM(y2b,m2b);
+          for (var dc = 1; dc <= dim2b && offCount < calc.owed; dc++) {
+            var dsc = mkDs(y2b,m2b,dc);
+            if (dsc < calc.sd) continue; // only after transfer
+            if (hasEndDate && dsc > endDate) continue; // not past the temporary transfer's end
+            var dvc = doy(new Date(y2b,m2b,dc));
+            var shc = (newGi < 0) ? getGeneralShift(dsc) : shiftFor(newGi, dvc);
+            // Pick working days (not already off, not on leave) and grant C-OFF
+            if (shc !== "off" && !lmapGet(lmap2b,eid,dsc)) {
+              STATE.lreqs.push({
+                id:"off"+Date.now()+offCount,
+                empId:eid, from:dsc, to:dsc,
+                lt:"annual", reason:"Compensatory OFF from Group "+fromGrp+" → "+toGrp+" transfer (extra work days)",
+                status:"approved", requestedAt:new Date().toISOString()
+              });
+              offCount++;
+            }
+          }
+          sLS("sc6_lreqs",STATE.lreqs);
+        }
 
         // For a PERMANENT transfer (no end date), update the employee's
         // group/gi right away so Staff tab and everywhere else reflects it
@@ -3960,15 +3854,13 @@ function openTransferDatePicker(eid, emp, fromGrp, toGrp, newGi, maxOrd) {
           STATE.emps[eid].gi = newGi;
           STATE.emps[eid].order = maxOrd;
           sLS("sc6_emps",STATE.emps);
-          // Permanent transfer: transferLog is kept for history/date reference.
-          // getEmpGroupAtDate uses it to show old group for dates before startDate.
         }
 
         STATE.transferEmpId = null; STATE.transferMode = false;
         STATE.covData = computeCov(STATE.emps,STATE.lreqs,STATE.year,STATE.month);
         var msg = "✅ "+emp.name+" → Group "+toGrp+" from "+fmtD(calc.sd);
         if (hasEndDate) msg += " until "+fmtD(endDate)+" (auto-reverts)";
-        // No automatic leave grants on transfer
+        if (calc.owed > 0) msg += " · "+calc.owed+" compensatory OFF day"+(calc.owed!==1?"s":"")+" granted";
         showNotif(msg); o.remove(); render();
       });
     },"flex:1;border-radius:8px;padding:10px;font-size:13px;font-weight:700;"),
@@ -4241,15 +4133,15 @@ function renderStats() {
   allEb.forEach(function(emp, ri) {
     var empAlQuota = getEmpAlQuota(emp.id);
     var alUsed = 0;
-    var _seenAl4={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual')return;
-      if(_seenAl4[lr.id])return; _seenAl4[lr.id]=true;
-      // Count only days in this year that are actual working shifts
+      var fromY=parseInt(lr.from.slice(0,4));
+      if(fromY!==y2) return;
+      // Count only days that are actual working shifts (exclude natural OFF days)
       rangeD(lr.from,lr.to).forEach(function(ds){
-        if(ds.slice(0,4)!==String(y2))return;
         var dv=doy(parseDs(ds));
-        if(getEmpEffectiveShift(emp,ds,dv)!=='off') alUsed++;
+        var base=shiftFor(emp.gi,dv);
+        if(base!=='off') alUsed++;
       });
     });
     var alLeft = empAlQuota - alUsed;
@@ -4422,7 +4314,7 @@ function renderStats() {
   (function(){
     var distCard = mkCard("margin-bottom:10px;overflow:hidden;");
     var distHdrRow = mkRow("justify-content:space-between;align-items:center;padding:8px 13px;background:#1E293B;border-bottom:1px solid #334155;");
-    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL / EL / SL / PL by month)"));
+    distHdrRow.appendChild(mkEl("div","font-size:11px;font-weight:700;color:#94A3B8;","📅 Leave Distribution — "+y2+" (AL / C-OFF / OL by month)"));
     distHdrRow.appendChild(mkBtn("🖨️ Print","#1E3A8A",function(){doPrintLeaveDistribution();},"border-radius:6px;font-size:10px;padding:4px 10px;"));
     distCard.appendChild(distHdrRow);
 
@@ -4451,27 +4343,20 @@ function renderStats() {
       var mt_al2=new Array(12).fill(0);
       var mt_co2=new Array(12).fill(0);
       var mt_ol2=new Array(12).fill(0);
-      var mt_el2=new Array(12).fill(0);
-      var mt_sl2=new Array(12).fill(0);
-      var mt_pl2=new Array(12).fill(0);
       var grandTotal=0;
-      // Count days per month — deduplicate by id and count each day once
-      var seenLrIds2={};
       STATE.lreqs.forEach(function(lr){
         if(lr.empId!==emp.id||lr.status!=='approved')return;
-        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick'&&lr.lt!=='paternal')return;
-        if(seenLrIds2[lr.id])return; seenLrIds2[lr.id]=true;
+        if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other')return;
+        var fromY=parseInt(lr.from.slice(0,4));
+        if(fromY!==y2)return;
         rangeD(lr.from,lr.to).forEach(function(ds){
-          if(ds.slice(0,4)!==String(y2))return; // only days in selected year
+          if(ds.slice(0,4)!==String(y2))return;
           var mm=parseInt(ds.slice(5,7))-1;
           var dv2=doy(parseDs(ds));
           if(getEmpEffectiveShift(emp,ds,dv2)!=='off'){
             if(lr.lt==='annual'){mt_al2[mm]++;grandTotal++;}
             else if(lr.lt==='coff'){mt_co2[mm]++;grandTotal++;}
             else if(lr.lt==='other'){mt_ol2[mm]++;grandTotal++;}
-            else if(lr.lt==='emergency'){mt_el2[mm]++;grandTotal++;}
-            else if(lr.lt==='sick'){mt_sl2[mm]++;grandTotal++;}
-            else if(lr.lt==='paternal'){mt_pl2[mm]++;grandTotal++;}
           }
         });
       });
@@ -4486,8 +4371,7 @@ function renderStats() {
       tr3.appendChild(grpTd);
 
       for(var mi3d=0;mi3d<12;mi3d++){
-        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vEl2=mt_el2[mi3d],vSl2=mt_sl2[mi3d],vPl2=mt_pl2[mi3d];
-        var vTot2=vAl2+vCo2+vOl2+vEl2+vSl2+vPl2;
+        var vAl2=mt_al2[mi3d],vCo2=mt_co2[mi3d],vOl2=mt_ol2[mi3d],vTot2=vAl2+vCo2+vOl2;
         var isCurrentMonth=(mi3d===m2);
         var td3=mkEl("td","padding:4px 3px;text-align:center;border-bottom:1px solid #E2E8F0;font-size:9px;"+(isCurrentMonth?"background:#EFF6FF;":""),"");
         if(vTot2>0){
@@ -4495,9 +4379,6 @@ function renderStats() {
           if(vAl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FEF3C7;color:#92400E;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vAl2+"d AL"));
           if(vCo2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#E0F2FE;color:#0E7490;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vCo2+"d CO"));
           if(vOl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FFF1F2;color:#881337;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vOl2+"d OL"));
-          if(vEl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#FEF9C3;color:#854D0E;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vEl2+"d EL"));
-          if(vSl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#F3E8FF;color:#6B21A8;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vSl2+"d SL"));
-          if(vPl2>0)cellDiv.appendChild(mkEl("div","display:inline-block;background:#DCFCE7;color:#166534;border-radius:3px;padding:1px 4px;font-weight:700;font-size:8px;",vPl2+"d PL"));
           td3.appendChild(cellDiv);
         } else {
           td3.textContent="—";
@@ -4866,12 +4747,10 @@ function renderStats() {
         // AL Left — annual leave remaining this year
         var cgAlQuota = getEmpAlQuota(emp8.id);
         var cgAlUsed = 0;
-        var _seenAl={};
         STATE.lreqs.forEach(function(lr){
           if(lr.empId!==emp8.id||lr.status!=='approved'||lr.lt!=='annual')return;
-          if(_seenAl[lr.id])return; _seenAl[lr.id]=true;
+          if(parseInt(lr.from.slice(0,4))!==cgY)return;
           rangeD(lr.from,lr.to).forEach(function(ds){
-            if(ds.slice(0,4)!==String(cgY))return;
             if(getEmpEffectiveShift(emp8,ds,doy(parseDs(ds)))!=='off')cgAlUsed++;
           });
         });
@@ -4893,12 +4772,10 @@ function renderStats() {
             });
           });
         }
-        var _seenCo={};
         STATE.lreqs.forEach(function(lr){
           if(lr.empId!==emp8.id||lr.status!=='approved'||lr.lt!=='coff')return;
-          if(_seenCo[lr.id])return; _seenCo[lr.id]=true;
+          if(parseInt(lr.from.slice(0,4))!==cgY)return;
           rangeD(lr.from,lr.to).forEach(function(ds){
-            if(ds.slice(0,4)!==String(cgY))return;
             if(getEmpEffectiveShift(emp8,ds,doy(parseDs(ds)))!=='off')cgCoffUsed++;
           });
         });
@@ -5053,7 +4930,7 @@ function renderExcel() {
     requireAdmin(function(){
       var keys=["sc6_admins","sc6_emps","sc6_lreqs","sc6_rules","sc6_linkedemployees",
         "sc6_otassign","sc6_slotassign","sc6_lockedmonths","sc6_roletitles",
-        "sc6_shiftoverride","sc6_transferlog","sc6_transferhistory","sc6_extraranges","sc6_annualplan",
+        "sc6_shiftoverride","sc6_transferlog","sc6_extraranges","sc6_annualplan",
         "sc6_customgroups","sc6_holidays"];
       var backup={version:2, exportedAt:new Date().toISOString(), data:{}};
       keys.forEach(function(k){
@@ -5145,7 +5022,7 @@ function renderExcel() {
   function buildSafeBackup2(){
     var keys=["sc6_admins","sc6_emps","sc6_lreqs","sc6_linkedemployees",
       "sc6_otassign","sc6_slotassign","sc6_lockedmonths","sc6_roletitles",
-      "sc6_shiftoverride","sc6_transferlog","sc6_transferhistory","sc6_extraranges","sc6_annualplan",
+      "sc6_shiftoverride","sc6_transferlog","sc6_extraranges","sc6_annualplan",
       "sc6_customgroups","sc6_holidays","sc6_leavebalance","sc6_rolehistory","sc6_theme"];
     var bk={v:2,at:new Date().toISOString().slice(0,16),d:{}};
     keys.forEach(function(k){var v=localStorage.getItem(k);if(v)bk.d[k]=v;});
@@ -5588,17 +5465,14 @@ function doPrintAnnualTotals(planYear) {
   allE.forEach(function(emp, ri) {
     var counts = {}; LEAVE_TYPES.forEach(function(lt){ counts[lt]=0; });
     var grandTotal = 0;
-    var _seenS1={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
-      if(_seenS1[lr.id])return; _seenS1[lr.id]=true;
+      if(parseInt(lr.from.slice(0,4))!==y)return;
       var lt = lr.lt;
       if(!counts.hasOwnProperty(lt))return;
       rangeD(lr.from,lr.to).forEach(function(ds){
-        if(ds.slice(0,4)!==String(y))return;
-        var dv=doy(parseDs(ds));
-        // Use getEmpEffectiveShift to respect transfers (same as Stats view)
-        if(getEmpEffectiveShift(emp,ds,dv)!=='off'){counts[lt]++;grandTotal++;}
+        var dv=doy(parseDs(ds)); var base=shiftFor(emp.gi,dv);
+        if(base!=='off'){counts[lt]++;grandTotal++;}
       });
     });
     var rc = getR(getEmpRoleAtMonth(emp,y,STATE.month));
@@ -5626,11 +5500,10 @@ function doPrintAnnualTotals(planYear) {
 
   allE.forEach(function(emp, ri) {
     var mt=new Array(12).fill(0), gt=0;
-    var _seenS2={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
       if(lr.lt!=='annual'&&lr.lt!=='coff')return;
-      if(_seenS2[lr.id])return; _seenS2[lr.id]=true;
+      if(parseInt(lr.from.slice(0,4))!==y)return;
       rangeD(lr.from,lr.to).forEach(function(ds){
         if(ds.slice(0,4)!==String(y))return;
         var mm=parseInt(ds.slice(5,7))-1;
@@ -5659,12 +5532,12 @@ function doPrintAnnualTotals(planYear) {
   allE.forEach(function(emp,ri){
     var empAlQuota=getEmpAlQuota(emp.id);
     var alUsed=0;
-    var _sAl5={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(_sAl5[lr.id])return;_sAl5[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
+    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(parseInt(lr.from.slice(0,4))!==y)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
     var alLeft=empAlQuota-alUsed;
     var coffFromH=0,coffUsed=0;
     var coffManual=(STATE.leaveBalance&&STATE.leaveBalance[emp.id]&&STATE.leaveBalance[emp.id].coffBonus)||0;
     if(STATE.holidays){STATE.holidays.forEach(function(h){rangeD(h.from,h.to).forEach(function(hds){var heff=getEmpEffectiveShift(emp,hds,doy(parseDs(hds)));var hlt=lmapGet(lmap_a,emp.id,hds);if(hlt&&COMP_TYPES_A.indexOf(hlt)>=0)coffFromH++;else if(hlt==="overtime")coffFromH++;else if(heff==="off"&&!hlt)coffFromH++;});});}
-    var _sCo5={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(_sCo5[lr.id])return;_sCo5[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
+    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(parseInt(lr.from.slice(0,4))!==y)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
     var coffTotal=coffFromH+coffManual, coffLeft=coffTotal-coffUsed;
     var status="✅ OK",statusBg="#FFFFFF";
     if(alLeft<0){status="🔴 AL Over ("+alLeft+"d)";statusBg="#FEE2E2";}
@@ -5710,12 +5583,12 @@ function doPrintLeaveStatus() {
   allE.forEach(function(emp,ri){
     var empAlQuota=getEmpAlQuota(emp.id);
     var alUsed=0;
-    var _sAl6={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(_sAl6[lr.id])return;_sAl6[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y2))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
+    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='annual'&&lr.lt!=='unplanned')return;if(parseInt(lr.from.slice(0,4))!==y2)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')alUsed++;});});
     var alLeft=empAlQuota-alUsed;
     var coffFromH=0,coffUsed=0;
     var coffManual=(STATE.leaveBalance&&STATE.leaveBalance[emp.id]&&STATE.leaveBalance[emp.id].coffBonus)||0;
     if(STATE.holidays){STATE.holidays.forEach(function(h){rangeD(h.from,h.to).forEach(function(hds){var heff=getEmpEffectiveShift(emp,hds,doy(parseDs(hds)));var hlt=lmapGet(lmap_p,emp.id,hds);if(hlt&&COMP_TYPES_P.indexOf(hlt)>=0)coffFromH++;else if(hlt==="overtime")coffFromH++;else if(heff==="off"&&!hlt)coffFromH++;});});}
-    var _sCo6={};STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(_sCo6[lr.id])return;_sCo6[lr.id]=true;rangeD(lr.from,lr.to).forEach(function(ds){if(ds.slice(0,4)!==String(y2))return;if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
+    STATE.lreqs.forEach(function(lr){if(lr.empId!==emp.id||lr.status!=='approved'||lr.lt!=='coff')return;if(parseInt(lr.from.slice(0,4))!==y2)return;rangeD(lr.from,lr.to).forEach(function(ds){if(getEmpEffectiveShift(emp,ds,doy(parseDs(ds)))!=='off')coffUsed++;});});
     var coffTotal=coffFromH+coffManual, coffLeft=coffTotal-coffUsed;
     var otM=0;
     if(STATE.covData&&STATE.covData.cov){var pfx=String(y2)+"-"+(m2+1<10?"0":"")+(m2+1);for(var ds2 in STATE.covData.cov){if(ds2.slice(0,7)!==pfx)continue;(STATE.covData.cov[ds2].issues||[]).forEach(function(i){if(i.type==="cover"&&i.emp&&i.emp.id===emp.id&&!i.internal)otM++;});}}
@@ -5752,8 +5625,8 @@ function doPrintLeaveDistribution() {
   html+="<div class='np' style='margin-bottom:8px;display:flex;gap:8px;'>"
     +"<button onclick='window.print()' style='background:#1E3A8A;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>🖨️ Print</button>"
     +"<button onclick='window.close()' style='background:#EF4444;color:white;border:none;padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;'>✕</button></div>";
-  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF, OL, EL, SL & PL)</h2>";
-  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off, Other Leave, Emergency Leave, Sick Leave and Paternity Leave per month</p>";
+  html+="<h2 style='font-size:11pt;margin-bottom:2px;'>Leave Distribution — "+y2+" (AL, C-OFF & OL)</h2>";
+  html+="<p style='font-size:7pt;color:#64748B;margin-bottom:6px;'>Working days of Annual Leave, Compensatory Off and Other Leave per month</p>";
 
   html+="<table><colgroup>"
     +"<col style='width:110px'/>"   // Employee
@@ -5785,14 +5658,10 @@ function doPrintLeaveDistribution() {
     var mt_al=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_co=[0,0,0,0,0,0,0,0,0,0,0,0];
     var mt_ol=[0,0,0,0,0,0,0,0,0,0,0,0];
-    var mt_el=[0,0,0,0,0,0,0,0,0,0,0,0];
-    var mt_sl=[0,0,0,0,0,0,0,0,0,0,0,0];
-    var mt_pl=[0,0,0,0,0,0,0,0,0,0,0,0];
-    var _seenPr={};
     STATE.lreqs.forEach(function(lr){
       if(lr.empId!==emp.id||lr.status!=='approved')return;
-      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other'&&lr.lt!=='emergency'&&lr.lt!=='sick'&&lr.lt!=='paternal')return;
-      if(_seenPr[lr.id])return; _seenPr[lr.id]=true;
+      if(lr.lt!=='annual'&&lr.lt!=='coff'&&lr.lt!=='other')return;
+      if(parseInt(lr.from.slice(0,4))!==y2)return;
       rangeD(lr.from,lr.to).forEach(function(ds){
         if(ds.slice(0,4)!==String(y2))return;
         var mm=parseInt(ds.slice(5,7))-1;
@@ -5802,9 +5671,6 @@ function doPrintLeaveDistribution() {
           if(lr.lt==='annual'){mt_al[mm]++;gt++;}
           else if(lr.lt==='coff'){mt_co[mm]++;gt++;}
           else if(lr.lt==='other'){mt_ol[mm]++;gt++;}
-          else if(lr.lt==='emergency'){mt_el[mm]++;gt++;}
-          else if(lr.lt==='sick'){mt_sl[mm]++;gt++;}
-          else if(lr.lt==='paternal'){mt_pl[mm]++;gt++;}
         }
       });
     });
@@ -5816,16 +5682,12 @@ function doPrintLeaveDistribution() {
     html+="<td style='"+td+"background:"+rc.cl+"22;color:"+rc.cl+";font-weight:bold;font-size:6pt;'>"+getRTitle(rc.sh)+"</td>";
     // All 12 months in order — show AL/C-OFF/OL in each cell
     for(var mi2=0;mi2<12;mi2++){
-      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vEl=mt_el[mi2],vSl=mt_sl[mi2],vPl=mt_pl[mi2];
-      var vTot=vAl+vCo+vOl+vEl+vSl+vPl;
+      var vAl=mt_al[mi2],vCo=mt_co[mi2],vOl=mt_ol[mi2],vTot=vAl+vCo+vOl;
       var isCur2=(mi2===m2);
       var cellTxt="";
-      if(vAl>0)cellTxt+="<span style='color:#92400E;font-weight:bold;'>"+vAl+"AL</span>";
-      if(vCo>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#0E7490;font-weight:bold;'>"+vCo+"CO</span>";
-      if(vOl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#881337;font-weight:bold;'>"+vOl+"OL</span>";
-      if(vEl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#854D0E;font-weight:bold;'>"+vEl+"EL</span>";
-      if(vSl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#6B21A8;font-weight:bold;'>"+vSl+"SL</span>";
-      if(vPl>0)cellTxt+=(cellTxt?"<br>":"")+"<span style='color:#166534;font-weight:bold;'>"+vPl+"PL</span>";
+      if(vAl>0)cellTxt+="<span style='color:#92400E;font-weight:bold;'>"+vAl+"</span>";
+      if(vCo>0)cellTxt+=(cellTxt?"<span style='color:#64748B;font-size:5.5pt;'>/</span>":"")+"<span style='color:#0E7490;font-weight:bold;'>"+vCo+"</span>";
+      if(vOl>0)cellTxt+=(cellTxt?"<span style='color:#64748B;font-size:5.5pt;'>/</span>":"")+"<span style='color:#881337;font-weight:bold;'>"+vOl+"</span>";
       if(!cellTxt)cellTxt="<span style='color:#CBD5E1;'>—</span>";
       html+="<td style='"+td+(isCur2?";border:1.5px solid #2563EB;":"")+";'>" +cellTxt+"</td>";
     }
@@ -5833,7 +5695,7 @@ function doPrintLeaveDistribution() {
     html+="</tr>";
   });
   html+="</tbody></table>";
-  html+="<p style='margin-top:6px;font-size:6pt;color:#94A3B8;'>Generated: "+new Date().toLocaleDateString()+" | <span style='color:#92400E;font-weight:bold;'>AL</span>=Annual / <span style='color:#0E7490;font-weight:bold;'>CO</span>=C-OFF / <span style='color:#881337;font-weight:bold;'>OL</span>=Other / <span style='color:#854D0E;font-weight:bold;'>EL</span>=Emergency / <span style='color:#6B21A8;font-weight:bold;'>SL</span>=Sick | Current month highlighted in blue</p>";
+  html+="<p style='margin-top:6px;font-size:6pt;color:#94A3B8;'>Generated: "+new Date().toLocaleDateString()+" | <span style='color:#92400E;font-weight:bold;'>AL</span> / <span style='color:#0E7490;font-weight:bold;'>C-OFF</span> / <span style='color:#881337;font-weight:bold;'>OL</span> | Current month highlighted in blue</p>";
   html+="</body></html>";
   var w=window.open("","_blank","width=1200,height=750");
   if(w){w.document.write(html);w.document.close();}
@@ -5906,8 +5768,8 @@ function doPrintGroups() {
     html += "<th style='"+td_g+"'>Grp</th>";
     cgLeaveCodes.forEach(function(c){ html+="<th style='"+td_g+"'>"+c+"</th>"; });
     html += "<th style='"+td_g+"'>OT</th>";
-    // AL Left column removed from print
-    // C-OFF Left column removed from print
+    html += "<th style='"+td_g+"'>AL Left</th>";
+    html += "<th style='"+td_g+"'>C-OFF Left</th>";
     html += "</tr></thead><tbody>";
 
     activeEmps.forEach(function(emp8, ei8) {
@@ -5958,7 +5820,7 @@ function doPrintGroups() {
       var cgCoffLeft=(cgCoffFromH+cgCoffManual)-cgCoffUsed;
       var cgCoffTotal=cgCoffFromH+cgCoffManual;
 
-      var rc8=getR(emp8.role);
+      var rc8=getR(getEmpRoleAtMonth(emp8,cgY,cgM));
       var rowBg=ei8%2===0?"#FFFFFF":"#F8FAFC";
       html+="<tr style='background:"+rowBg+"'>";
       html+="<td style='"+td_g+"text-align:left;font-weight:bold;'>"+emp8.name+"</td>";
@@ -5970,7 +5832,8 @@ function doPrintGroups() {
         html+="<td style='"+td_g+"text-align:center;"+(v>0?"background:"+(lc_k.pbg||"#E5E7EB")+";color:"+(lc_k.tx||"#1E293B")+";font-weight:bold;":"color:#CBD5E1;")+"'>"+v+"</td>";
       });
       html+="<td style='"+td_g+"text-align:center;"+(cgOt>0?"background:#FFD700;color:#000;font-weight:bold;":"color:#CBD5E1;")+"'>"+cgOt+"</td>";
-      // AL Left and C-OFF Left cells removed from print
+      html+="<td style='"+td_g+"text-align:center;font-weight:bold;color:"+(cgAlLeft<0?"#EF4444":cgAlLeft<=3?"#F59E0B":"#065F46")+"'>"+cgAlLeft+"d</td>";
+      html+="<td style='"+td_g+"text-align:center;font-weight:bold;color:"+(cgCoffLeft<0?"#EF4444":cgCoffLeft>0?"#0E7490":"#94A3B8")+"'>"+(cgCoffTotal>0?cgCoffLeft+"d":"—")+"</td>";
       html+="</tr>";
     });
     html += "</tbody></table></div>";
@@ -5983,7 +5846,7 @@ function doPrintGroups() {
   var nextHasData=STATE.customGroups&&STATE.customGroups[nextPgKey]&&
     STATE.customGroups[nextPgKey].some(function(g){return g.emps&&g.emps.length>0;});
 
-  html+="<div class='no-print' style='margin-top:16px;border:2px solid #7C3AED;border-radius:10px;padding:12px;background:#F5F3FF;page-break-inside:avoid;'>";
+  html+="<div style='margin-top:16px;border:2px solid #7C3AED;border-radius:10px;padding:12px;background:#F5F3FF;page-break-inside:avoid;'>";
   html+="<div style='font-size:10pt;font-weight:bold;color:#7C3AED;margin-bottom:6px;'>📌 Save for Next Month — "+MONTHS_F[nextPgM]+" "+nextPgY+"</div>";
   if(nextHasData){
     html+="<p style='font-size:8pt;color:#065F46;margin-bottom:8px;'>✅ Already saved for "+MONTHS_F[nextPgM]+" "+nextPgY+" · "+
@@ -6127,6 +5990,7 @@ function doPrint() {
     +"@page{size:A4 landscape;margin:5mm;}"
     +"@media print{"
     +"  .no-print{display:none!important;}" // hide Print/Close buttons + OT label
+    +"body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}"
     +"}"
     +"td,th{-webkit-print-color-adjust:exact;print-color-adjust:exact;}"
     +"</style></head><body>";
@@ -6165,17 +6029,9 @@ function doPrint() {
       var tr9=STATE.transferLog&&STATE.transferLog[emp9.id];
       var emp9Group;
       if(tr9&&tr9.startDate){
-        if(tr9.endDate){
-          // Temporary transfer: employee stays in original group in print view
-          emp9Group=emp9.group;
-        } else {
-          // Permanent transfer: show in old group if month is before startDate
-          if(printMonthDs<tr9.startDate){
-            emp9Group=tr9.fromGroup||(tr9.oldGi>=0?GR[tr9.oldGi]:emp9.group);
-          } else {
-            emp9Group=emp9.group; // already updated permanently
-          }
-        }
+        if(printMonthDs<tr9.startDate) emp9Group=GR[tr9.oldGi];
+        else if(tr9.endDate&&printMonthDs>tr9.endDate) emp9Group=GR[tr9.oldGi];
+        else emp9Group=GR[tr9.newGi];
       } else {
         emp9Group=emp9.group;
       }
@@ -7170,14 +7026,9 @@ function getLeaveUsed(empId, lt, year) {
 function getEmpGroupAtDate(emp, ds) {
   var tr = STATE.transferLog && STATE.transferLog[emp.id];
   if (tr && tr.startDate) {
-    if (!tr.endDate) {
-      // Permanent transfer: before startDate = old group, on/after = new group
-      if (ds < tr.startDate) return tr.fromGroup || (tr.oldGi >= 0 ? GR[tr.oldGi] : emp.group);
-      return tr.toGroup || (tr.newGi >= 0 ? GR[tr.newGi] : "G");
-    } else {
-      // Temporary transfer: employee stays in original group for Staff view purposes
-      return emp.group;
-    }
+    if (ds < tr.startDate) return tr.oldGi >= 0 ? GR[tr.oldGi] : emp.group;
+    if (tr.endDate && ds > tr.endDate) return tr.oldGi >= 0 ? GR[tr.oldGi] : emp.group;
+    return tr.newGi >= 0 ? GR[tr.newGi] : "G"; // gi=-1 = General
   }
   return emp.group;
 }
@@ -7233,9 +7084,6 @@ function init() {
   STATE.roleTitles = lLS("sc6_roletitles", {});
   STATE.shiftOverride = lLS("sc6_shiftoverride", {});
   STATE.transferLog = lLS("sc6_transferlog", {});
-  STATE.transferHistory = lLS("sc6_transferhistory", {});
-  // transferLog entries are kept for all transfer types — getEmpGroupAtDate
-  // handles permanent vs temporary logic using endDate presence.
   STATE.extraRanges = lLS("sc6_extraranges", {});
   STATE.annualPlan = lLS("sc6_annualplan", {});
   STATE.customGroups = lLS("sc6_customgroups", {});
